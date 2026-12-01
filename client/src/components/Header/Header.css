@@ -26,3 +26,11 @@
 .theme-toggle { border-radius: 8px; }
 @media(max-width:760px) { .nav-collection { display: none; } .site-nav { min-height: 74px; } .nav-links { gap: 12px; } .brand { font-size: 1.3rem; } .brand-mark { width: 34px; height: 38px; } .nav-links .nav-login { padding: 10px 14px; } }
 @media(max-width:420px) { .nav-links > a:first-child { display: none; } .nav-user { display: none; } .nav-links { gap: 8px; } }
+
+/* Shop logo (Admin → Settings → General) and the currency / language switchers. */
+.brand-logo { width: auto; max-width: 140px; height: 38px; object-fit: contain; }
+.nav-select { width: auto; }
+.nav-select .themed-trigger { min-height: 38px; padding: 0 12px; gap: 8px; border-radius: 8px; background: var(--surface-muted); font-size: .82rem; font-weight: 650; white-space: nowrap; }
+.nav-select .themed-list { left: auto; min-width: 140px; }
+@media(max-width:760px) { .nav-select .themed-trigger { min-height: 34px; padding: 0 8px; } .brand-logo { height: 32px; max-width: 100px; } }
+@media(max-width:520px) { .nav-select { display: none; } }

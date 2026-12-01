@@ -33,6 +33,8 @@ services:
       ENABLE_DEMO_LOGINS: "false"
       # Public review/demo deployment only: one-click Admin / Staff / Customer logins.
       DEMO_MODE: ${DEMO_MODE:-false}
+      SETTINGS_SECRET: ${SETTINGS_SECRET:-}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-}
       # A fresh volume starts with the starter catalogue; an existing catalogue is never changed.
       SEED_CATALOG_IF_EMPTY: ${SEED_CATALOG_IF_EMPTY:-true}
       DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-}

@@ -30,6 +30,9 @@ services:
       # /login and /admin/login, and creates any missing demo account on start. Keep "false" on a real shop.
       - key: DEMO_MODE
         value: "false"
+      # Encrypts SMTP / payment keys saved in Admin -> Settings. Generate once and keep it.
+      - key: SETTINGS_SECRET
+        generateValue: true
       # Load the 51-book starter catalogue on start when the database has no books yet.
       # It never changes a catalogue that already has books.
       - key: SEED_CATALOG_IF_EMPTY

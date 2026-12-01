@@ -86,6 +86,7 @@ Edit `.env`:
 
 - `ADMIN_EMAIL` — the administrator's email (required).
 - `PUBLIC_API_URL` — the API address as a visitor's browser sees it. Keep `http://localhost:5500` on your own computer; on a server use `https://api.your-domain.com`.
+- `SETTINGS_SECRET` — a long random string (for example `openssl rand -hex 32`). It encrypts the email password and payment keys you save in **Admin → Settings**. Keep it safe.
 - `DEMO_*_PASSWORD` — optional, only if you want demo accounts.
 
 Start everything:
@@ -302,6 +303,12 @@ There is no default password in the code. The administrator is whoever owns `ADM
 1. Set `ADMIN_EMAIL` in `server/.env` (or `.env` for Docker) and restart the API.
 2. Open the storefront, click **Sign in → Create account**, and register with exactly that email and a strong password (8+ characters with a number).
 3. You are now the administrator. Open **Team desk** in the header to manage books, orders, reviews, pop-ups and the team.
+4. Open **Settings** in the Team desk sidebar to finish setting up the shop (everything below is done in the browser, no code changes):
+   - **Branding & shop** — name, logo, favicon, colours, address, delivery fee, and the **Shop web address** (needed so payment pages can send customers back).
+   - **Email (SMTP)** — your SMTP server details; use **Send test** to check them.
+   - **Payments** — turn on cash on delivery, bKash, Nagad, Stripe and/or SSLCommerz and enter your keys. For SSLCommerz, use sandbox mode first.
+   - **Currency & language** — add currencies with their exchange rate and add or translate languages.
+   - **Integrations** — Google Analytics, Meta Pixel, Google Maps key, WhatsApp number and social links.
 
 **Option B — seeded demo accounts (demo/staging only):**
 

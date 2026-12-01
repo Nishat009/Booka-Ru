@@ -35,7 +35,17 @@ async function runMigrations(db, log = console.log) {
     return done;
 }
 
-module.exports = { runMigrations, migrationStatus };
+// The schema after every migration: later migrations replace a collection's validator and add indexes.
+function currentSchema() {
+    const collections = {}, indexes = {};
+    for (const migration of loadMigrations()) {
+        Object.assign(collections, migration.collections || {});
+        for (const [name, specs] of Object.entries(migration.indexes || {})) indexes[name] = [...(indexes[name] || []), ...specs];
+    }
+    return { collections, indexes };
+}
+
+module.exports = { runMigrations, migrationStatus, currentSchema };
 
 if (require.main === module) {
     const { withDatabase } = require('./lib');

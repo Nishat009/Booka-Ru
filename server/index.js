@@ -8,6 +8,9 @@ const { buildInvoice } = require('./invoice');
 const { runMigrations } = require('../database/migrate');
 const { seedCatalog } = require('./seed-catalog');
 const { ensureDemoAccounts } = require('./seed-demo-accounts');
+const { SECTIONS, PAYMENT_METHODS, normalise, adminView, publicView, createSettingsStore, currencyOf } = require('./settings');
+const { createMailer } = require('./mailer');
+const { gateways, LABELS, PaymentError } = require('./payments');
 const { promisify } = require('util');
 const scrypt = promisify(crypto.scrypt);
 
@@ -62,7 +65,11 @@ async function startServer() {
     const reviews = database.collection('reviews');
     const messages = database.collection('orderMessages');
     const popups = database.collection('popups');
+    const settingsStore = createSettingsStore(database.collection('settings'));
+    const mailer = createMailer(settingsStore);
     const app = express();
+    // Behind Render / nginx: trust the first proxy so req.protocol is https for gateway callbacks.
+    app.set('trust proxy', 1);
     app.use(cors());
     app.use(express.json({ limit: '1mb' }));
 
@@ -195,6 +202,28 @@ async function startServer() {
         ok(res, { deleted: result.modifiedCount > 0 }, 'Book removed.');
     }));
 
+    // Shop settings (Admin → Settings). Visitors get the public part; only the administrator edits them.
+    app.get('/settings/public', asyncHandler(async (req, res) => ok(res, publicView(await settingsStore.load()))));
+    app.get('/admin/settings', authenticate, adminOnly, asyncHandler(async (req, res) => ok(res, adminView(await settingsStore.load()))));
+    app.put('/admin/settings/:section', authenticate, adminOnly, asyncHandler(async (req, res) => {
+        const { section } = req.params;
+        if (!SECTIONS.includes(section)) return fail(res, err('SETTINGS_SECTION_INVALID', 'Unknown settings section.'));
+        const current = await settingsStore.load();
+        const clearSecrets = Array.isArray(req.body.clearSecrets) ? req.body.clearSecrets.map(String) : [];
+        const { value, errors } = normalise(section, req.body.value, current[section], clearSecrets);
+        if (errors.length) return fail(res, errors);
+        ok(res, adminView(await settingsStore.save(section, value, req.user.email)), 'Settings saved.');
+    }));
+    app.post('/admin/settings/email/test', authenticate, adminOnly, asyncHandler(async (req, res) => {
+        const to = String(req.body.to || req.user.email).trim().toLowerCase();
+        if (!/^\S+@\S+\.\S+$/.test(to)) return fail(res, err('EMAIL_INVALID', 'Enter a valid email address.', 'to'));
+        const { email } = await settingsStore.load();
+        if (!email.enabled || !email.host || !email.fromEmail) return fail(res, err('EMAIL_NOT_CONFIGURED', 'Turn on email and save the SMTP settings first.'));
+        try { await mailer.sendTest(to); }
+        catch (error) { return fail(res, err('EMAIL_SEND_FAILED', `The test email could not be sent: ${error.message}`.slice(0, 300))); }
+        ok(res, { to }, `Test email sent to ${to}.`);
+    }));
+
     // Promotional pop-up shown to visitors when the site opens. Managed from the admin workspace.
     const isHttpUrl = value => /^(https?:\/\/|\/)[^\s]*$/i.test(value);
     const popupFields = body => {
@@ -241,26 +270,125 @@ async function startServer() {
         ok(res, { deleted: result.deletedCount > 0 }, 'Pop-up deleted.');
     }));
 
+    // Orders and payments. Prices are stored in the shop currency; each order keeps a snapshot of the
+    // customer's chosen currency and its exchange rate, which invoices, emails and gateways use.
+    const paymentLabel = method => LABELS[method] || LABELS.cod;
+    const forEmail = order => ({ ...order, paymentLabel: paymentLabel(order.paymentMethod), paymentStatus: order.paymentStatus || 'unpaid' });
+    const originOf = req => { const origin = String(req.get('origin') || ''); return /^https?:\/\/[^\s/]+$/i.test(origin) ? origin : ''; };
+    const urlsFor = (req, general, origin) => ({
+        api: (process.env.PUBLIC_API_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, ''),
+        client: (general.siteURL || process.env.CLIENT_URL || origin || '').replace(/\/+$/, '')
+    });
+    const startPayment = async (order, req) => {
+        const all = await settingsStore.load();
+        const urls = urlsFor(req, all.general, order.returnURL);
+        if (!urls.client) throw new PaymentError('Set the shop web address in Admin → Settings → General so the payment page can send customers back.');
+        const session = await gateways[order.paymentMethod].start(all.payments[order.paymentMethod], order, urls);
+        await orders.updateOne({ _id: new ObjectId(order._id) }, { $set: { paymentSessionId: String(session.sessionId || ''), paymentStatus: 'pending', updatedAt: new Date() } });
+        return session.url;
+    };
+    const markPaid = async (order, reference) => {
+        const paid = await orders.findOneAndUpdate({ _id: order._id, paymentStatus: { $ne: 'paid' } }, { $set: { paymentStatus: 'paid', paymentReference: String(reference || '').slice(0, 120), paidAt: new Date(), updatedAt: new Date() } }, { returnDocument: 'after' });
+        if (paid) mailer.orderUpdated(forEmail(paid), 'We have received your payment. Thank you!');
+    };
     app.post('/orders', authenticate, asyncHandler(async (req, res) => {
+        const all = await settingsStore.load();
+        const methods = publicView(all).payments;
         const bookId = req.body.bookId || req.body.id;
         const quantity = Number(req.body.quantity);
         const shippingAddress = String(req.body.shippingAddress || '').trim();
+        const phone = String(req.body.phone || '').trim().slice(0, 40);
+        const paymentMethod = String(req.body.paymentMethod || PAYMENT_METHODS.find(method => methods[method].enabled) || 'cod');
+        const paymentReference = String(req.body.paymentReference || '').trim().slice(0, 120);
         const errors = [];
         if (!validId(bookId)) errors.push(err('BOOK_ID_INVALID', 'Choose a valid book.', 'bookId'));
         if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) errors.push(err('QUANTITY_INVALID', 'Choose between 1 and 99 copies.', 'quantity'));
         if (!shippingAddress) errors.push(err('ADDRESS_REQUIRED', 'Enter a delivery address.', 'shippingAddress'));
+        if (phone && !/^\+?[0-9][0-9 -]{5,18}$/.test(phone)) errors.push(err('PHONE_INVALID', 'Enter a valid phone number.', 'phone'));
+        if (!methods[paymentMethod]?.enabled) errors.push(err('PAYMENT_METHOD_INVALID', 'Choose one of the available payment methods.', 'paymentMethod'));
+        else if (paymentMethod === 'sslcommerz' && !phone) errors.push(err('PHONE_REQUIRED', 'Enter a phone number to pay online.', 'phone'));
+        else if (['bkash', 'nagad'].includes(paymentMethod) && !/^[A-Za-z0-9]{6,30}$/.test(paymentReference)) errors.push(err('PAYMENT_REFERENCE_REQUIRED', 'Enter the transaction ID you received after paying.', 'paymentReference'));
         if (errors.length) return fail(res, errors);
         const book = await books.findOne({ _id: new ObjectId(bookId), active: { $ne: false } });
         if (!book) return fail(res, err('BOOK_NOT_FOUND', 'Book not found.'));
         const stockUpdate = await books.updateOne({ _id: book._id, active: { $ne: false }, quantity: { $gte: quantity } }, { $inc: { quantity: -quantity } });
         if (!stockUpdate.modifiedCount) return fail(res, err('OUT_OF_STOCK', 'Not enough copies are in stock.', 'quantity'));
+        const picked = currencyOf(all.localization, String(req.body.currency || '').toUpperCase());
+        const subtotal = Number(book.price) * quantity;
+        const { deliveryFee: fee, freeDeliveryOver } = all.general;
+        const deliveryFee = freeDeliveryOver > 0 && subtotal >= freeDeliveryOver ? 0 : Number(fee) || 0;
+        const online = Boolean(gateways[paymentMethod]);
         const order = { userId: req.user.uid, email: req.user.email, customerName: req.user.name, bookId: String(book._id), name: book.name,
-            imageURL: book.imageURL || '', quantity, price: Number(book.price), total: Number(book.price) * quantity,
-            createdAt: new Date(), status: 'new', supportStaff: null, shippingAddress: shippingAddress.slice(0, 400), notes: '' };
+            imageURL: book.imageURL || '', quantity, price: Number(book.price), subtotal, deliveryFee, total: subtotal + deliveryFee,
+            currency: { code: picked.code, symbol: picked.symbol, rate: Number(picked.rate), decimals: Number(picked.decimals) },
+            createdAt: new Date(), status: 'new', supportStaff: null, shippingAddress: shippingAddress.slice(0, 400), phone, notes: '',
+            paymentMethod, paymentStatus: paymentMethod === 'cod' ? 'unpaid' : 'pending', paymentReference: online ? '' : paymentReference, paidAt: null,
+            ...(online && originOf(req) ? { returnURL: originOf(req) } : {}) };
         let result;
         try { result = await orders.insertOne(order); }
         catch (error) { await books.updateOne({ _id: book._id }, { $inc: { quantity } }); throw error; }
-        ok(res, { ...order, _id: String(result.insertedId) }, 'Order placed. You can follow it in My orders.');
+        const saved = { ...order, _id: String(result.insertedId) };
+        let paymentURL = null;
+        if (online) {
+            try { paymentURL = await startPayment(saved, req); }
+            catch (error) {
+                console.error('Payment could not be started:', error.message);
+                await orders.updateOne({ _id: result.insertedId }, { $set: { status: 'cancelled', paymentStatus: 'failed', updatedAt: new Date() } });
+                await books.updateOne({ _id: book._id }, { $inc: { quantity } });
+                return fail(res, err('PAYMENT_START_FAILED', error instanceof PaymentError ? error.message : 'The payment page could not be opened. Please try another payment method.'));
+            }
+        }
+        mailer.orderPlaced(forEmail(saved));
+        ok(res, { ...saved, paymentURL }, paymentURL ? 'Order created. Taking you to the secure payment page…' : 'Order placed. You can follow it in My orders.');
+    }));
+    // Opens the gateway again for an online order that has not been paid yet.
+    app.post('/orders/:id/pay', authenticate, asyncHandler(async (req, res) => {
+        if (!validId(req.params.id)) return fail(res, err('ORDER_ID_INVALID', 'Invalid order ID.'));
+        const order = await orders.findOne({ _id: new ObjectId(req.params.id), userId: req.user.uid });
+        if (!order) return fail(res, err('ORDER_NOT_FOUND', 'Order not found.'));
+        if (!gateways[order.paymentMethod]) return fail(res, err('PAYMENT_NOT_ONLINE', 'This order is not paid online.'));
+        if (order.paymentStatus === 'paid') return fail(res, err('PAYMENT_ALREADY_DONE', 'This order is already paid.'));
+        if (order.status === 'cancelled') return fail(res, err('ORDER_CANCELLED', 'This order was cancelled.'));
+        if (!publicView(await settingsStore.load()).payments[order.paymentMethod].enabled) return fail(res, err('PAYMENT_METHOD_INVALID', 'This payment method is no longer available. Contact the shop.'));
+        try { ok(res, { paymentURL: await startPayment(withId(order), req) }, 'Taking you to the secure payment page…'); }
+        catch (error) { console.error('Payment could not be started:', error.message); fail(res, err('PAYMENT_START_FAILED', error instanceof PaymentError ? error.message : 'The payment page could not be opened. Please try again later.')); }
+    }));
+    // Called by the storefront when the customer comes back from the gateway.
+    app.post('/orders/:id/payment/verify', authenticate, asyncHandler(async (req, res) => {
+        if (!validId(req.params.id)) return fail(res, err('ORDER_ID_INVALID', 'Invalid order ID.'));
+        const order = await orders.findOne({ _id: new ObjectId(req.params.id) });
+        if (!order || !canSeeOrder(req.user, order)) return fail(res, err('ORDER_NOT_FOUND', 'Order not found.'));
+        if (order.paymentStatus !== 'paid' && order.paymentMethod === 'stripe') {
+            let result;
+            try { result = await gateways.stripe.verify((await settingsStore.load()).payments.stripe, withId(order)); }
+            catch (error) { return fail(res, err('PAYMENT_VERIFY_FAILED', error instanceof PaymentError ? error.message : 'The payment could not be checked. Please try again.')); }
+            if (result) { await markPaid(order, result.reference); return ok(res, { paymentStatus: 'paid' }, 'Payment received. Thank you!'); }
+        }
+        if (order.paymentStatus === 'paid') return ok(res, { paymentStatus: 'paid' }, 'Payment received. Thank you!');
+        fail(res, err('PAYMENT_NOT_COMPLETED', 'The payment was not completed. You can try again from My orders.'));
+    }));
+    // SSLCommerz posts the customer's browser back here (and calls the IPN URL server-to-server).
+    // Public by necessity: nothing in the request is trusted until SSLCommerz's validation API confirms it.
+    app.post('/payments/sslcommerz/:result', express.urlencoded({ extended: false }), asyncHandler(async (req, res) => {
+        const result = req.params.result;
+        if (!['success', 'fail', 'cancel', 'ipn'].includes(result)) return fail(res, err('NOT_FOUND', 'Unknown payment callback.'));
+        const orderId = String(req.query.order || req.body.tran_id || '');
+        const order = validId(orderId) ? await orders.findOne({ _id: new ObjectId(orderId), paymentMethod: 'sslcommerz' }) : null;
+        const all = await settingsStore.load();
+        const back = outcome => {
+            const client = urlsFor(req, all.general, order?.returnURL).client;
+            return client ? res.redirect(303, `${client}/orderPreview?order=${encodeURIComponent(orderId)}&payment=${outcome}`) : ok(res, { payment: outcome });
+        };
+        if (!order) return result === 'ipn' ? fail(res, err('ORDER_NOT_FOUND', 'Order not found.')) : back('failed');
+        let paid = order.paymentStatus === 'paid';
+        if (!paid && (result === 'success' || result === 'ipn')) {
+            let check = false;
+            try { check = await gateways.sslcommerz.verify(all.payments.sslcommerz, withId(order), String(req.body.val_id || '')); }
+            catch (error) { console.error('SSLCommerz validation failed:', error.message); }
+            if (check) { await markPaid(order, check.reference); paid = true; }
+        }
+        if (result === 'ipn') return paid ? ok(res, { received: true }) : fail(res, err('PAYMENT_NOT_VERIFIED', 'The payment could not be verified.'));
+        back(paid ? 'success' : result === 'cancel' ? 'cancelled' : 'failed');
     }));
     app.get('/orders', authenticate, asyncHandler(async (req, res) => {
         // ?mine=1 always returns only the signed-in account's own orders (the "My orders" page).
@@ -269,13 +397,21 @@ async function startServer() {
     }));
     app.patch('/orders/:id', authenticate, allow('orders:manage'), asyncHandler(async (req, res) => {
         if (!validId(req.params.id)) return fail(res, err('ORDER_ID_INVALID', 'Invalid order ID.'));
+        const { status, paymentStatus } = req.body;
         const allowedStatuses = ['new', 'on-call', 'confirmed', 'shipped', 'completed', 'cancelled'];
-        if (!allowedStatuses.includes(req.body.status)) return fail(res, err('STATUS_INVALID', 'Choose a valid order status.', 'status'));
-        if (req.body.status === 'on-call' && req.user.role !== 'admin') return fail(res, err('ADMIN_ONLY', 'Only an administrator can take an order on call.'));
-        const update = { updatedAt: new Date(), status: req.body.status };
-        if (req.body.status === 'on-call') update.supportStaff = { uid: req.user.uid, email: req.user.email, name: req.user.name };
-        const result = await orders.updateOne({ _id: new ObjectId(req.params.id) }, { $set: update });
-        return result.matchedCount ? ok(res, { updated: true }, req.body.status === 'on-call' ? 'Order assigned to you for a support call.' : 'Order status updated.') : fail(res, err('ORDER_NOT_FOUND', 'Order not found.'));
+        if (status === undefined && paymentStatus === undefined) return fail(res, err('STATUS_INVALID', 'Choose a valid order status.', 'status'));
+        if (status !== undefined && !allowedStatuses.includes(status)) return fail(res, err('STATUS_INVALID', 'Choose a valid order status.', 'status'));
+        if (paymentStatus !== undefined && !['unpaid', 'pending', 'paid', 'failed', 'refunded'].includes(paymentStatus)) return fail(res, err('PAYMENT_STATUS_INVALID', 'Choose a valid payment status.', 'paymentStatus'));
+        if (status === 'on-call' && req.user.role !== 'admin') return fail(res, err('ADMIN_ONLY', 'Only an administrator can take an order on call.'));
+        const update = { updatedAt: new Date() };
+        if (status !== undefined) update.status = status;
+        if (status === 'on-call') update.supportStaff = { uid: req.user.uid, email: req.user.email, name: req.user.name };
+        if (paymentStatus !== undefined) { update.paymentStatus = paymentStatus; update.paidAt = paymentStatus === 'paid' ? new Date() : null; }
+        const order = await orders.findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: update }, { returnDocument: 'after' });
+        if (!order) return fail(res, err('ORDER_NOT_FOUND', 'Order not found.'));
+        if (status !== undefined && status !== 'on-call') mailer.orderUpdated(forEmail(order), `Your order is now ${status}.`);
+        if (paymentStatus !== undefined) mailer.orderUpdated(forEmail(order), `Payment status: ${paymentStatus}.`);
+        ok(res, { updated: true }, status === 'on-call' ? 'Order assigned to you for a support call.' : status === undefined ? 'Payment status updated.' : 'Order status updated.');
     }));
     app.get('/orders/:id/messages', authenticate, asyncHandler(async (req, res) => {
         if (!validId(req.params.id)) return fail(res, err('ORDER_ID_INVALID', 'Invalid order ID.'));
@@ -304,7 +440,7 @@ async function startServer() {
         res.status(200);
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `attachment; filename="bookaru-invoice-${order._id}.pdf"`);
-        const pdf = buildInvoice(order);
+        const pdf = buildInvoice(order, (await settingsStore.load()).general);
         pdf.pipe(res);
         pdf.end();
     }));

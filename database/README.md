@@ -7,7 +7,8 @@ database. The same data model is also provided as portable SQL (`schema.sql`, `s
 ```
 database/
 ├── migrations/
-│   └── 001_initial_schema.js   collections, validators, indexes (the live schema)
+│   ├── 001_initial_schema.js        collections, validators, indexes
+│   └── 002_settings_and_payments.js settings collection, order payment / currency fields
 ├── migrate.js                  migration runner (also called by the API on startup)
 ├── seed.js                     demo data for MongoDB: catalogue, demo accounts, sample activity
 ├── schema.sql                  the same schema as SQL tables, constraints and indexes
@@ -65,13 +66,15 @@ Connection settings come from `server/.env` (`MONGODB_URI`, `DB_NAME`) or the en
 | `users` | `email` (lower-case), `name`, `passwordHash` (scrypt `salt:hash`), `role` (`customer`/`staff`/`admin`), `permissions[]`, `active` | `email` unique |
 | `sessions` | `userId` → users, `tokenHash` (SHA-256 of bearer token), `expiresAt` | `tokenHash` unique, `userId`, TTL on `expiresAt` |
 | `books` | `name`, `author`, `category`, `genre`, `language`, `price` ≥ 0, `quantity` ≥ 0, `imageURL`, `active` (soft delete), `seedKey` | `seedKey` unique (when set), `active+createdAt`, `category+genre+language` |
-| `orders` | `userId`, `bookId`, book snapshot (`name`, `price`, `imageURL`), `quantity` 1–99, `total`, `status`, `shippingAddress`, `supportStaff` | `userId+createdAt`, `createdAt` |
+| `orders` | `userId`, `bookId`, book snapshot (`name`, `price`, `imageURL`), `quantity` 1–99, `subtotal`, `deliveryFee`, `total` (shop currency), `currency` `{ code, symbol, rate, decimals }` snapshot, `status`, `paymentMethod`, `paymentStatus`, `paymentReference`, `shippingAddress`, `phone`, `supportStaff` | `userId+createdAt`, `createdAt` |
 | `orderMessages` | `orderId`, `senderId`, `senderRole`, `text` (≤ 1600) | `orderId+createdAt` |
 | `reviews` | `rating` 1–5, `text` (≤ 800), `approved`, `editorial`, `userId` | `seedKey` unique (when set), `approved+createdAt` |
 | `popups` | `title`, `imageURL`, `linkURL`, `active`, `startsAt`, `endsAt` | `seedKey` unique (when set), `active+updatedAt` |
+| `settings` | `_id` = section (`general`, `email`, `payments`, `localization`, `integrations`), `value`, `updatedBy`. Secrets are AES-256-GCM sealed when `SETTINGS_SECRET` is set | `_id` only |
 | `_migrations` | `_id` = migration id, `appliedAt` | — |
 
 Order `status` values: `new`, `on-call`, `confirmed`, `shipped`, `completed`, `cancelled`.
+Order `paymentMethod`: `cod`, `bkash`, `nagad`, `stripe`, `sslcommerz`. `paymentStatus`: `unpaid`, `pending`, `paid`, `failed`, `refunded`.
 
 Validators use `validationLevel: "moderate"`, so documents created before a migration are
 not rejected retroactively. The API validates every request as well.

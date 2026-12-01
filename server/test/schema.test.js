@@ -3,7 +3,9 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { collections, indexes } = require('../../database/migrations/001_initial_schema');
+const { currentSchema } = require('../../database/migrate');
+
+const { collections, indexes } = currentSchema();
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
 const usedCollections = [...source.matchAll(/database\.collection\('([^']+)'\)/g)].map(match => match[1]);
@@ -12,7 +14,7 @@ test('every collection the API uses has a schema and indexes', () => {
     assert.ok(usedCollections.length > 0);
     for (const name of usedCollections) {
         assert.ok(collections[name], `missing validator for ${name}`);
-        assert.ok(indexes[name]?.length, `missing indexes for ${name}`);
+        assert.ok(Array.isArray(indexes[name]), `missing index list for ${name} (use [] when _id is enough)`);
     }
 });
 
@@ -22,9 +24,9 @@ test('login emails and session tokens are unique, and sessions expire', () => {
     assert.ok(indexes.sessions.some(index => index.key.expiresAt === 1 && index.expireAfterSeconds === 0));
 });
 
-test('every mutating route except sign-up and sign-in requires authentication', () => {
+test('every mutating route except sign-up, sign-in and the gateway callback requires authentication', () => {
     const routes = [...source.matchAll(/app\.(post|put|patch|delete)\('([^']+)',\s*([^\n]+)/g)];
-    const publicRoutes = ['/auth/register', '/auth/login', '/auth/demo-login/:role'];
+    const publicRoutes = ['/auth/register', '/auth/login', '/auth/demo-login/:role', '/payments/sslcommerz/:result'];
     assert.ok(routes.length > 10);
     for (const [, method, route, rest] of routes) {
         if (publicRoutes.includes(route)) continue;

@@ -94,3 +94,46 @@ test('opens sign in and returns to the collection without reloading', async () =
   expect(screen.getByRole('heading', { name: /find your next/i })).toBeInTheDocument();
   expect(await screen.findByText(/the shelf is quiet for now/i)).toBeInTheDocument();
 });
+
+const respond = data => ({ ok: true, status: 200, json: async () => ({ success: true, message: '', data }) });
+const publicSettings = {
+  general: { siteName: 'Paper Lantern', tagline: 'Books by lamplight', logoURL: '', faviconURL: '', primaryColor: '#68283b', accentColor: '#c9344b', siteURL: '', supportEmail: '', supportPhone: '', address: 'Dhaka', deliveryFee: 0, freeDeliveryOver: 0 },
+  localization: { baseCurrency: 'BDT', defaultCurrency: 'BDT', currencies: [{ code: 'BDT', symbol: '৳', rate: 1, decimals: 0 }, { code: 'USD', symbol: '$', rate: 0.01, decimals: 2 }], defaultLanguage: 'en', languages: [{ code: 'en', name: 'English', dir: 'ltr' }, { code: 'bn', name: 'বাংলা', dir: 'ltr' }], translations: { en: { 'nav.signIn': 'Log in' } } },
+  integrations: { googleAnalyticsId: '', facebookPixelId: '', googleMapsApiKey: '', whatsappNumber: '8801700000000', facebookURL: '', instagramURL: '', youtubeURL: '' },
+  payments: { cod: { enabled: true }, bkash: { enabled: false }, nagad: { enabled: false }, stripe: { enabled: false }, sslcommerz: { enabled: false } }
+};
+
+test('the storefront follows the shop settings: name, translations, currency and WhatsApp', async () => {
+  global.fetch = jest.fn(url => Promise.resolve(respond(String(url).endsWith('/settings/public') ? publicSettings : [])));
+  window.history.pushState({}, '', '/home');
+  render(<App />);
+  expect(await screen.findByRole('link', { name: /paper lantern home/i })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /^log in$/i })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /chat with us on whatsapp/i }).getAttribute('href')).toBe('https://wa.me/8801700000000');
+  expect(screen.getByRole('combobox', { name: /^currency$/i })).toBeInTheDocument();
+  expect(screen.getByRole('combobox', { name: /^language$/i })).toBeInTheDocument();
+  expect(document.title).toBe('Paper Lantern · Books by lamplight');
+});
+
+test('the admin can open Settings and see every tab', async () => {
+  window.localStorage.setItem('bookaru_session', 'token');
+  const adminSettings = { ...publicSettings, general: { ...publicSettings.general, orderNotifyEmail: '' }, email: { enabled: false, host: '', port: 587, secure: false, username: '', password: '', fromName: '', fromEmail: '', notifyCustomer: true, notifyShop: true }, payments: { cod: { enabled: true }, bkash: { enabled: false, number: '', accountType: 'Personal', instructions: '' }, nagad: { enabled: false, number: '', accountType: 'Personal', instructions: '' }, stripe: { enabled: false, publishableKey: '', secretKey: '' }, sslcommerz: { enabled: false, storeId: '', storePassword: '', sandbox: true } }, secretsSet: { 'email.password': false, 'payments.stripe.secretKey': true, 'payments.sslcommerz.storePassword': false }, encrypted: true };
+  global.fetch = jest.fn(url => {
+    const path = String(url);
+    if (path.endsWith('/auth/me')) return Promise.resolve(respond({ uid: '1', email: 'admin@example.com', name: 'Admin', role: 'admin', permissions: ['*'] }));
+    if (path.endsWith('/admin/settings')) return Promise.resolve(respond(adminSettings));
+    if (path.endsWith('/settings/public')) return Promise.resolve(respond(publicSettings));
+    return Promise.resolve(respond([]));
+  });
+  window.history.pushState({}, '', '/admin/settings');
+  render(<App />);
+  expect(await screen.findByRole('tab', { name: /branding & shop/i })).toBeInTheDocument();
+  for (const name of [/email \(smtp\)/i, /payments/i, /currency & language/i, /integrations/i]) expect(screen.getByRole('tab', { name })).toBeInTheDocument();
+  expect(screen.getByDisplayValue('Paper Lantern')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('tab', { name: /payments/i }));
+  expect(screen.getByText(/accept cards with stripe/i)).toBeInTheDocument();
+  expect(screen.getByPlaceholderText(/saved — leave empty to keep/i)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('tab', { name: /currency & language/i }));
+  expect(screen.getByRole('button', { name: /add a currency/i })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /add a language/i })).toBeInTheDocument();
+});

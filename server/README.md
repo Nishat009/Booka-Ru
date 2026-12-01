@@ -23,6 +23,9 @@ npm test                   # node:test, no database needed
 | `NODE_ENV` | production | `production` always disables demo logins |
 | `ENABLE_DEMO_LOGINS` | no (`false`) | One-click demo logins, development only |
 | `DEMO_MODE` | no (`false`) | Public review/demo deployment only: one-click demo logins even in production; missing demo accounts are created on start |
+| `SETTINGS_SECRET` | recommended | Long random string. Encrypts the SMTP password and payment keys saved from Admin → Settings (AES-256-GCM). Keep it: changing it means re-entering those secrets |
+| `PUBLIC_API_URL` | behind a proxy | Address of this API as gateways see it (no trailing slash); defaults to the request's own address |
+| `CLIENT_URL` | no | Storefront address used by payment return links when Admin → Settings → Shop web address is empty |
 | `SEED_CATALOG_IF_EMPTY` | no (`false`) | Load the starter catalogue on start when there are no books |
 | `DEMO_ADMIN_PASSWORD`, `DEMO_STAFF_PASSWORD`, `DEMO_CUSTOMER_PASSWORD` | demo only | Passwords for `npm run seed:demo` / `db:seed` |
 
@@ -100,13 +103,25 @@ permission required (the administrator always passes).
 | PUT | `/books/:id` | `books:write` | same as POST | |
 | DELETE | `/books/:id` | `books:write` | | Soft delete (`active: false`) |
 
+### Shop settings (Admin → Settings)
+
+| Method | Path | Auth | Body / query | Notes |
+|--------|------|------|--------------|-------|
+| GET | `/settings/public` | public | | Branding, currencies, languages, translations, integrations IDs, payment methods that are on (wallet numbers, never keys) |
+| GET | `/admin/settings` | admin | | Every section; secrets are blanked and `secretsSet` says which are saved |
+| PUT | `/admin/settings/:section` | admin | `value`, `clearSecrets[]` | Sections: `general`, `email`, `payments`, `localization`, `integrations`. An empty secret keeps the saved one. Errors such as `COLOR_INVALID`, `SMTP_HOST_REQUIRED`, `PAYMENT_METHOD_REQUIRED`, `CURRENCY_RATE_INVALID` |
+| POST | `/admin/settings/email/test` | admin | `to` | Sends a test message through the saved SMTP settings. `EMAIL_NOT_CONFIGURED`, `EMAIL_SEND_FAILED` |
+
 ### Orders and support chat
 
 | Method | Path | Auth | Body / query | Notes |
 |--------|------|------|--------------|-------|
-| POST | `/orders` | signed in | `bookId`, `quantity` (1–99), `shippingAddress` | Stock is reduced atomically. `OUT_OF_STOCK`, `ADDRESS_REQUIRED` |
+| POST | `/orders` | signed in | `bookId`, `quantity` (1–99), `shippingAddress`, `phone`, `paymentMethod`, `paymentReference` (bKash/Nagad), `currency` | Stock is reduced atomically. Adds the delivery fee and keeps the currency and rate. Online methods return `paymentURL`. `OUT_OF_STOCK`, `ADDRESS_REQUIRED`, `PAYMENT_METHOD_INVALID`, `PAYMENT_REFERENCE_REQUIRED`, `PAYMENT_START_FAILED` |
+| POST | `/orders/:id/pay` | signed in (owner) | | New gateway page for an unpaid Stripe / SSLCommerz order |
+| POST | `/orders/:id/payment/verify` | order owner or staff | | Confirms a Stripe payment with Stripe. `PAYMENT_NOT_COMPLETED` |
+| POST | `/payments/sslcommerz/:result` | public (gateway) | | `success` / `fail` / `cancel` / `ipn`. Nothing in the request is trusted: the payment is validated with SSLCommerz before the order is marked paid |
 | GET | `/orders` | signed in | `?mine=1` | Own orders; every order for `orders:manage` / `support:handle` |
-| PATCH | `/orders/:id` | `orders:manage` | `status` | `new`, `on-call` (admin only), `confirmed`, `shipped`, `completed`, `cancelled` |
+| PATCH | `/orders/:id` | `orders:manage` | `status` and/or `paymentStatus` | `new`, `on-call` (admin only), `confirmed`, `shipped`, `completed`, `cancelled`; payment `unpaid`, `pending`, `paid`, `failed`, `refunded`. Emails the customer when SMTP is on |
 | GET | `/orders/:id/messages` | signed in | | Order owner or admin. `CHAT_NOT_ASSIGNED` |
 | POST | `/orders/:id/messages` | signed in | `text` (≤ 1600) | Order owner or admin. `MESSAGE_EMPTY` |
 | GET | `/orders/:id/invoice` | signed in | | PDF. Order owner, `orders:manage` or `support:handle`. `INVOICE_FORBIDDEN` |

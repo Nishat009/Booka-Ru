@@ -22,12 +22,17 @@ client/
   src/api.js              the only place that calls fetch; apiRequest() + ApiError
   src/App.js              routes and the signed-in user context
   src/categories.js       shelf / category definitions
+  src/settings.js         SettingsProvider: branding, money(), t(), currency/language choice
+  src/i18n.js             storefront strings (English, বাংলা); shop owners add more in Settings
   src/components/<Name>/  one folder per component: Name.js (+ Name.css)
     Admin/                team desk: books, orders, chat, reviews, pop-ups, staff
     PrivateRoute/         route guard (UI only — the API is the real check)
 server/
   index.js                all routes, auth middleware, validation
   invoice.js              PDF invoice
+  settings.js             Admin → Settings: defaults, validation, secret sealing, public/admin views
+  mailer.js               SMTP email (nodemailer) using the saved settings
+  payments.js             Stripe and SSLCommerz hosted-checkout calls
   seed-catalog.js         starter books + editorial reviews (exports seedCatalog)
   seed-demo-accounts.js   demo admin/staff/customer (exports seedDemoAccounts)
   verify-demo-flow.js     end-to-end check against a running API
@@ -72,6 +77,17 @@ Before finishing a change, run both test suites and the client build with `CI=tr
 - **Authorisation:** every route that changes data starts with `authenticate`, then
   `allow('<permission>')` or `adminOnly`. Only `/auth/register`, `/auth/login` and
   `/auth/demo-login/:role` are public (plus read-only `GET` routes such as `/auth/demo`). `server/test/schema.test.js` enforces this.
+- **Shop settings** live in the `settings` collection and are edited only by the admin
+  (`/admin/settings/*`, `adminOnly`). `GET /settings/public` is the only public view and must never
+  include secrets or `orderNotifyEmail`. Secrets (`SECRET_PATHS` in `server/settings.js`) are never
+  returned to the browser; an empty secret on save keeps the stored one. Add a new setting by changing
+  `DEFAULTS`, its validator, `publicView`/`adminView` if needed, and the matching panel in
+  `client/src/components/Admin/Settings.js`.
+- **Money:** book prices are stored in the shop currency. An order stores a `currency` snapshot
+  `{ code, symbol, rate, decimals }`; invoices, e-mails and gateways use that snapshot, never today's rate.
+- **Payments:** online methods are confirmed server-to-server with the gateway before an order is marked
+  paid. `POST /payments/sslcommerz/:result` is the one public mutating route besides sign-up/sign-in
+  (a gateway callback); it trusts nothing in the request.
 - Permissions: `books:write`, `orders:manage`, `support:handle`, `reviews:moderate`,
   `users:manage`, `popups:manage`. Admin = the account whose email equals `ADMIN_EMAIL`
   and has every permission. Staff can only grant permissions they hold.
@@ -100,6 +116,10 @@ Before finishing a change, run both test suites and the client build with `CI=tr
   CSS variables in `client/src/index.css` (light and dark).
 - `REACT_APP_*` variables are baked in at build time.
 - Show the server's error `message` to the user; don't invent new wording for API errors.
+- Storefront text goes through `t('key')` from `useSettings()` with the English string added to
+  `client/src/i18n.js`; show prices with `money()` (or `orderMoney()` for a placed order), never a hard-coded `BDT`.
+- `CI=true` builds currently stop on an autoprefixer `color-adjust` warning that comes from Bootstrap 4
+  (present on a clean checkout); there must be no ESLint warnings from our own code.
 
 ## Secrets and environment
 

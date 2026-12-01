@@ -7,6 +7,16 @@ All notable changes to Booka-Ru are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Admin → Settings** (administrator only), so a buyer can run the shop without touching code:
+  - *Branding & shop*: shop name, tagline, logo and favicon (URL or upload), main and accent colours, address, support contacts, delivery fee and free-delivery threshold. The header, footer, page title, theme colours, e-mails and PDF invoices all follow it.
+  - *Email (SMTP)*: host, port, SSL, credentials and sender, with a "send test email" button. Order confirmations, shop alerts and status updates are sent through it.
+  - *Payments*: cash on delivery, bKash and Nagad (customer enters a transaction ID; staff mark the order paid), Stripe Checkout and SSLCommerz (customer pays on the gateway's page; the payment is confirmed server-to-server before the order is marked paid).
+  - *Currency & language*: add and edit currencies (exchange rate, symbol, decimals) and languages (including right-to-left), translate every storefront string. Visitors switch both from the header; orders keep the currency and rate they were placed with.
+  - *Integrations*: Google Analytics, Meta Pixel, Google Maps key, WhatsApp chat button, social links.
+- API: `GET /settings/public`, `GET /admin/settings`, `PUT /admin/settings/:section`, `POST /admin/settings/email/test`, `POST /orders/:id/pay`, `POST /orders/:id/payment/verify`, and the SSLCommerz callback `POST /payments/sslcommerz/:result`. Orders accept `phone`, `paymentMethod`, `paymentReference` and `currency`, and have `subtotal`, `deliveryFee` and `paymentStatus`; admins can set the payment status on an order.
+- Migration `002_settings_and_payments` (new `settings` collection, new order fields); `schema.sql` updated.
+- `SETTINGS_SECRET` encrypts saved passwords and API keys (AES-256-GCM). Secrets are never sent back to the browser.
+- Dependency: `nodemailer` 10.6.2 (SMTP).
 - Landing page at `/` (hero, key features, screenshots, benefits, Live Demo button); the shop moved to `/home`.
 - One-click Admin / Staff / Customer buttons on the login page, with role descriptions.
 - Admin panel sign-in screen at `/admin/login` with one-click Admin and Staff demo buttons; the team area redirects there. The customer login (`/login`) offers Customer, Admin and Staff, and the landing page links to both.
@@ -15,6 +25,7 @@ All notable changes to Booka-Ru are listed here. The format follows
 - `DEMO_MODE` in Docker Compose (`.env`).
 
 
+- Invoices show the shop name and colour, the order's currency, subtotal, delivery fee and payment method.
 - `docs/covers/`: four 1280x720 marketplace cover images.
 
 ## [1.0.3] — 2026-11-07

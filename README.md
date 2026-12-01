@@ -25,6 +25,8 @@ Booka-Ru is a full-stack e-commerce platform where customers can:
 - 🛍️ Place orders and view order history
 - 💬 Chat with the shop about an order
 - 📄 Download a **PDF invoice** for every order
+- 💳 Pay by cash on delivery, bKash, Nagad, card (Stripe) or SSLCommerz
+- 🌍 Switch currency and language from the header
 
 The shop team manages everything from a **role-based Team Desk**:
 
@@ -33,6 +35,7 @@ The shop team manages everything from a **role-based Team Desk**:
 - 🎉 Create promotional pop-ups
 - 🛡️ Moderate reviews and handle support chats
 - 👥 Grant and revoke staff permissions
+- ⚙️ **Settings** (administrator): branding (logo, name, colours), SMTP email, payment gateways, currencies & languages, analytics and other integrations — no code changes needed
 
 ---
 
@@ -177,6 +180,7 @@ npm --prefix server run verify:demo-flow
 ## 🔒 Security
 
 - ✅ No secrets committed — config comes from `.env` files (see `*.env.example` templates)
+- ✅ SMTP passwords and payment keys saved in Admin → Settings are encrypted at rest (set `SETTINGS_SECRET`) and never sent back to the browser; online payments are confirmed server-to-server with the gateway
 - ✅ Demo passwords come only from `DEMO_*_PASSWORD` environment variables
 - ✅ `ENABLE_DEMO_LOGINS` is ignored when `NODE_ENV=production`; only `DEMO_MODE=true` (a public review/demo deployment) turns one-click demo logins on there
 - ✅ All dependency versions pinned; `npm audit --omit=dev` is clean for both apps

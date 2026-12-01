@@ -1,7 +1,7 @@
 -- Booka-Ru database schema (SQL edition)
 --
 -- The running application stores its data in MongoDB. The authoritative schema is
--- database/migrations/001_initial_schema.js, which the API applies automatically on start
+-- database/migrations/ (001_initial_schema.js, 002_settings_and_payments.js), which the API applies automatically on start
 -- (collections, $jsonSchema validators, indexes). This file describes the SAME data model
 -- as portable SQL, so the database can be created from scratch and inspected with any SQL
 -- tool, or loaded into a relational database for reporting.
@@ -18,6 +18,8 @@
 --   * camelCase fields -> snake_case columns (passwordHash -> password_hash, imageURL -> image_url)
 --   * `_id` (ObjectId) -> `id CHAR(24)`, the same 24-character hex string the API returns
 --   * `users.permissions[]` -> table `user_permissions`
+--   * `orders.currency` { code, symbol, rate, decimals } -> columns currency_code, currency_symbol, currency_rate, currency_decimals
+--   * `settings` documents { _id: section, value } -> table `settings` with the value as JSON text
 --   * `orders.supportStaff { uid, email, name }` -> support_staff_id / _email / _name
 --   * the TTL index on `sessions.expiresAt` has no SQL equivalent; delete expired rows with
 --     DELETE FROM sessions WHERE expires_at < CURRENT_TIMESTAMP;
@@ -106,7 +108,20 @@ CREATE TABLE IF NOT EXISTS orders (
     support_staff_email  VARCHAR(254),
     support_staff_name   VARCHAR(120),
     shipping_address     VARCHAR(400),
+    phone                VARCHAR(40),
     notes                TEXT,
+    subtotal             NUMERIC(12, 2) CHECK (subtotal >= 0),  -- price x quantity, shop currency
+    delivery_fee         NUMERIC(10, 2) CHECK (delivery_fee >= 0),
+    currency_code        CHAR(3),                              -- currency the customer chose
+    currency_symbol      VARCHAR(5),
+    currency_rate        NUMERIC(18, 8) CHECK (currency_rate > 0), -- 1 shop-currency unit in currency_code
+    currency_decimals    INTEGER       CHECK (currency_decimals BETWEEN 0 AND 3),
+    payment_method       VARCHAR(16)   CHECK (payment_method IN ('cod', 'bkash', 'nagad', 'stripe', 'sslcommerz')),
+    payment_status       VARCHAR(16)   CHECK (payment_status IN ('unpaid', 'pending', 'paid', 'failed', 'refunded')),
+    payment_reference    VARCHAR(120),                         -- wallet transaction ID or gateway payment ID
+    payment_session_id   VARCHAR(300),
+    paid_at              TIMESTAMP WITH TIME ZONE,
+    return_url           VARCHAR(300),
     created_at           TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at           TIMESTAMP WITH TIME ZONE
 );
@@ -159,6 +174,17 @@ CREATE TABLE IF NOT EXISTS popups (
 CREATE INDEX IF NOT EXISTS popups_active_updated_at ON popups (active, updated_at DESC);
 
 -- ---------------------------------------------------------------------------------------
+-- Shop settings (Admin -> Settings): general, email, payments, localization, integrations
+-- ---------------------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS settings (
+    id              VARCHAR(20)   PRIMARY KEY CHECK (id IN ('general', 'email', 'payments', 'localization', 'integrations')),
+    value           TEXT          NOT NULL,                 -- JSON; secrets are sealed by the API, never plain here
+    updated_at      TIMESTAMP WITH TIME ZONE,
+    updated_by      VARCHAR(254)
+);
+
+-- ---------------------------------------------------------------------------------------
 -- Migration log (MongoDB: `_migrations`)
 -- ---------------------------------------------------------------------------------------
 
@@ -168,5 +194,6 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at      TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO schema_migrations (id, description)
-VALUES ('001_initial_schema', 'Create collections with validators and indexes')
+VALUES ('001_initial_schema', 'Create collections with validators and indexes'),
+       ('002_settings_and_payments', 'Add shop settings and order payment fields')
 ON CONFLICT DO NOTHING;

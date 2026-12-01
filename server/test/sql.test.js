@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { collections } = require('../../database/migrations/001_initial_schema');
+const { collections } = require('../../database/migrate').currentSchema();
 const { buildSeedSql, seedFile } = require('../../database/export-sql');
 const { catalogBooks, editorialReviews } = require('../seed-catalog');
 
@@ -15,7 +15,7 @@ const schemaSql = read('schema.sql');
 const snake = name => name.replace(/([a-z0-9])([A-Z]+)/g, '$1_$2').toLowerCase();
 const tableFor = collection => ({ orderMessages: 'order_messages' })[collection] || collection;
 // Fields that are not plain columns in SQL.
-const specialColumns = { 'users.permissions': null, 'orders.supportStaff': 'support_staff_id' };
+const specialColumns = { 'users.permissions': null, 'orders.supportStaff': 'support_staff_id', 'orders.currency': 'currency_code' };
 const columnFor = (collection, field) => {
     const key = `${collection}.${field}`;
     return key in specialColumns ? specialColumns[key] : snake(field);
@@ -49,7 +49,7 @@ test('schema.sql has a table and column for every MongoDB collection and field',
 });
 
 test('schema.sql keeps the enum values of the MongoDB validators', () => {
-    const enums = [['users', 'role'], ['orders', 'status'], ['orderMessages', 'senderRole']];
+    const enums = [['users', 'role'], ['orders', 'status'], ['orders', 'paymentMethod'], ['orders', 'paymentStatus'], ['orderMessages', 'senderRole']];
     for (const [collection, field] of enums) {
         const definition = tableColumns(tableFor(collection))[snake(field)] + schemaSql;
         for (const value of collections[collection].properties[field].enum) assert.ok(definition.includes(`'${value}'`), `${collection}.${field} value ${value}`);
